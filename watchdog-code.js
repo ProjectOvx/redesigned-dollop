@@ -39,6 +39,8 @@ var RELAUNCH_MIN = 10;
 var CHECK_EVERY_SEC = 20;      // how often to read the screen
 var CLICKER_CHECK_SEC = 3;     // how often to check the clicker is still there (while grinding)
 
+var PAUSED_MIN = 5;            // clicker paused in the middle of grinding: press play after this long
+
 // Roblox app menu (not in a game). Needs 3+ of these on screen at once.
 var HOME_WORDS = ["home", "charts", "avatar", "chat", "friends", "more", "discover", "party"];
 
@@ -377,9 +379,11 @@ acceptThread.interrupt();
 
 var notForeground = 0;
 var clickerMissing = 0;
+// seen clicking in the game since the last outage
 var clickerWasRunning = !!(handed && handed.clicker);
 var lowMemoryTold = false;
-var clickerStopped = 0;   // seen clicking in the game since the last outage
+var clickingSeen = 0;     // screen reads in a row with the clicker clicking
+var pausedSince = 0;      // when it was paused in the middle of grinding (0 = not paused)
 
 function say(msg) {
   log(new Date().toLocaleTimeString() + "  " + msg);
@@ -697,9 +701,10 @@ function startClicker() {
 
 // The clicker panel's top button is blue (#2979FF): a triangle (play) when stopped,
 // a square (stop) when clicking. Square = top-right corner blue; triangle = not.
-// Returns the middle of the play button if it is showing, else null.
+// Returns {clicking: true}, or {clicking: false, x, y} with the middle of the play button,
+// or null if the button can't be seen.
 var CLICKER_BLUE = "#2979FF";
-function playShowing() {
+function clickerButton() {
   try {
     var img = captureScreen();
     if (!img) return null;
@@ -715,8 +720,9 @@ function playShowing() {
       if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y;
     });
     var m = Math.max(2, Math.round((x1 - x0) / 15));    // a little in from the corner
-    if (images.detectsColor(img, CLICKER_BLUE, x1 - m, y0 + m, 16)) return null;   // square: clicking
-    return toScreen(img, (x0 + x1) / 2, (y0 + y1) / 2);
+    if (images.detectsColor(img, CLICKER_BLUE, x1 - m, y0 + m, 16)) return { clicking: true };   // square
+    var at = toScreen(img, (x0 + x1) / 2, (y0 + y1) / 2);
+    return { clicking: false, x: at.x, y: at.y };
   } catch (e) { log("play check failed: " + e); return null; }
 }
 
@@ -724,8 +730,8 @@ function playShowing() {
 function pressClickerPlay() {
   if (!CLICKER_PKG) return;
   for (var t = 0; t < 8; t++) {      // the panel can take a few seconds to appear
-    var p = playShowing();
-    if (p) {
+    var p = clickerButton();
+    if (p && !p.clicking) {
       click(p.x, p.y);
       log("Pressed clicker play at " + p.x + "," + p.y);
       return;
@@ -750,11 +756,9 @@ function waitAndWatchClicker() {
   }
 }
 
-// Auto clicker crashed: only if it was running while in the game (grinding in
-// the cave). After a restart or outage you start it yourself, then it is watched.
+// Auto clicker crashed: only if it was clicking in the game (grinding in the cave).
 function checkClicker() {
   if (clickerRunning()) {
-    clickerWasRunning = true;
     clickerMissing = 0;
   } else if (clickerWasRunning) {
     clickerMissing++;
@@ -826,11 +830,22 @@ while (true) {
   // 6. Auto clicker crashed (also checked every few seconds until the next screen read)
   inGame = true;
   checkClicker();
-  // Clicker there but stopped (play showing) on two reads in a row: press play.
-  if (clickerWasRunning && clickerRunning() && playShowing()) {
-    if (++clickerStopped >= 2) { log("Clicker was stopped"); pressClickerPlay(); clickerStopped = 0; }
+  // After an outage the clicker is left alone while you walk into place. You pressing play
+  // is the sign that you are ready: seen clicking twice in a row = watch it from now on.
+  // Paused after that: you may be moving the character, so play is only pressed after a while.
+  var button = clickerRunning() ? clickerButton() : null;
+  if (button && button.clicking) {
+    pausedSince = 0;
+    if (!clickerWasRunning && ++clickingSeen >= 2) { clickerWasRunning = true; log("Clicker is clicking: watching it"); }
   } else {
-    clickerStopped = 0;
+    clickingSeen = 0;
+    if (!clickerWasRunning || !button) pausedSince = 0;
+    else if (!pausedSince) pausedSince = Date.now();
+    else if (Date.now() - pausedSince >= PAUSED_MIN * 60000) {
+      log("Clicker was paused for " + PAUSED_MIN + " minutes");
+      pressClickerPlay();
+      pausedSince = 0;
+    }
   }
 }
 
